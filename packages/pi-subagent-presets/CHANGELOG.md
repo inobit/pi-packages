@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.3] - 2027-01-01
+
+### Changed
+
+- test: assert the model picker search cursor via pi-tui's `renderFakeCursor("s")` marker instead of the old fixed reverse-video SGR, so the test survives pi-tui 1.12's phantom-colon cursor sequences
+
 ## [0.2.2] - 2026-10-14
 
 ### Fixed

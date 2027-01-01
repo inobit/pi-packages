@@ -2,13 +2,13 @@
 
 **English** | [中文](./README.zh-CN.md)
 
-A pnpm workspace monorepo of extensions for [Pi coding agent](https://pi.dev). Targets `@earendil-works/pi-coding-agent` 0.84.2+, loaded directly via jiti — no build step.
+A pnpm workspace monorepo of extensions for [Pi coding agent](https://pi.dev). Targets `@earendil-works/pi-coding-agent` 0.87.1+ (developed and tested against 1.12.0), loaded directly via jiti — no build step.
 
 ## Packages
 
 | Package | Description |
 | -- | --- |
-| [`@inobit/pi-permission`](packages/pi-permission) | Lightweight permission control: sensitive file protection / project-boundary read-write separation / dangerous operation confirmation / plan-build read-only mode / relaxed `chill` mode |
+| [`@inobit/pi-permission`](packages/pi-permission) | Lightweight permission control: sensitive file protection / project-boundary read-write separation / dangerous operation confirmation / plan-build read-only mode / relaxed `chill` mode / DBHub `execute_sql` read-only SQL guard |
 | [`@inobit/pi-reader`](packages/pi-reader) | Reading mode: `alt+o` to toggle read-only, Vim-style paging (`ctrl-u/d/f/b` `gg/G` `j/k`), `?` help |
 | [`@inobit/pi-todo`](packages/pi-todo) | Minimal-intrusion task list: `todo` tool + `/todos` command + persistent panel above the editor, state stored on the session branch and replayable |
 | [`@inobit/pi-undo`](packages/pi-undo) | Undo last prompt: `/undo` + `alt+u`, single-per-turn, queue-aware, abort-then-undo |
@@ -26,7 +26,7 @@ See each package's README (links above) for installation, configuration, and usa
 | -- | --- |
 | Node.js | >=24 |
 | pnpm | 11.22.0 (locked via `packageManager`) |
-| Pi coding agent | 0.84.2+ |
+| Pi coding agent | 0.87.1+ (tested on 1.12.0) |
 
 ## Development
 

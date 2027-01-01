@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { Container, KeybindingsManager, SelectList, TUI_KEYBINDINGS, visibleWidth } from "@earendil-works/pi-tui";
+import { Container, KeybindingsManager, SelectList, TUI_KEYBINDINGS, renderFakeCursor, visibleWidth } from "@earendil-works/pi-tui";
 import type { KeybindingsManager as PiKeybindingsManager, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { classifyRow, type RowState } from "../src/rowstate.ts";
 import { createDraft, synthesizeDetailed, type FieldOrigin, type Override } from "../src/merge.ts";
@@ -651,8 +651,8 @@ describe("ModelPicker（§6.3：常驻搜索框 + fuzzy 过滤）", () => {
 		const lines = p.render(100);
 		const searchLine = lines.find((line) => line.startsWith("/ "));
 		expect(searchLine).toBeDefined();
-		// 占位文字里首个字符被反白为光标（\u001b[7m…\u001b[27m）
-		expect(searchLine).toContain("\u001b[7m");
+		// 占位文字里首个字符由 pi-tui 的 fake cursor 标记包住（颜色主题化后不再固定反白）
+		expect(searchLine).toContain(renderFakeCursor("s"));
 		expect(searchLine).toContain("earch models");
 		expect(lines.findIndex((line) => line.startsWith("/ "))).toBeLessThan(lines.findIndex((line) => line.includes("(uses the parent session model")));
 	});

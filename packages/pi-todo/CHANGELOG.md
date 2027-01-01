@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.2] - 2027-01-01
+
+- fix: build `StringEnum` parameters with TypeBox `Type.Unsafe` (same JSON schema `{ type: "string", enum: [...] }`) so parameter inference type-checks against Pi 1.12 / typebox 1.3.27; runtime schema is unchanged
+
 ## [0.2.1] - 2026-09-24
 
 - feat: header left-click toggles collapse via `Component.handleMouse` (duck-typed, same mechanism as pi-subagents: left click on header row `y===0`, modifier clicks ignored); works on hosts with mouse dispatch (verified on pi 0.87.1), harmless no-op on older hosts; `alt+t` shortcut path unchanged

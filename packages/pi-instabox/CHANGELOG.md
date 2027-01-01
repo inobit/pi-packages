@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.2] - 2027-01-01
+
+- chore: align devDependencies with the workspace catalog (`@earendil-works/pi-coding-agent` / `@earendil-works/pi-tui` 1.12.0, `typebox` 1.3.27)
+
 ## [0.2.1] - 2026-11-10
 
 - fix: unify the devtools switch on `on` / `off` across the config (`"devTools": "on"`), the environment variable (`INSTABOX_MCP_DEVTOOLS=on|off`), the CLI flags and `/instabox-devtools`

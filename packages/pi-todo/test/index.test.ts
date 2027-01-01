@@ -70,7 +70,7 @@ function makePi() {
 }
 
 /** 取最后一次 widget 调用内容；factory 形式则调用其拿到 Text 并渲染 */
-function widgetText(ctx: ReturnType<typeof makeCtx>, width = 120): string[] | undefined {
+function widgetText(ctx: ReturnType<typeof makeCtx>, width = 120): readonly string[] | undefined {
 	const call = ctx.widgetCalls[ctx.widgetCalls.length - 1];
 	if (!call) return undefined;
 	const factory2 = call.content as ((tui: unknown, theme: Theme) => Text) | undefined;
