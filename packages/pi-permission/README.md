@@ -23,11 +23,12 @@ The danger overlay (rm recursion/glob targets, chmod/chown -R, git write subcomm
 
 ## Features
 
-- Zero third-party dependencies (besides Pi core packages), purely local deterministic decisions, fail-closed — never silently allows
+- No npm runtime dependencies (Pi core packages as peers only); SQL classifiers vendor upstream WASM assets under `src/sql/vendor/` — purely local deterministic decisions, fail-closed — never silently allows
 - Precise read/write distinction down to path granularity; symlinks and relative paths cannot bypass, relative paths after `cd` are resolved correctly
 - Sensitive file rules apply uniformly across all tools + bash
 - Trust domain model: plan domain = trusted paths (e.g. `/tmp`, free scratch reads/writes); build domain = project ∪ trusted — everything inside is allowed including executors; dangerous/sensitive checks always take precedence
 - Zero friction for high-frequency essentials (`cat` / `grep` / `ls` / `git status` / `sleep` etc.)
+- DBHub `execute_sql` guard: read-only SQL passes, non-read-only/unclassified SQL asks (denied in plan, skipped in yolo) with the full SQL shown in a collapsible/scrollable dialog
 
 ## Installation
 
@@ -122,6 +123,18 @@ Two predicates are now critical in **all** modes, so `build` asks (and `plan` de
 - interpreter literal payload hitting a critical command: `python3 -c "os.system('rm -rf /')"`, `node -e "require('child_process').exec('dd if=/dev/zero of=/dev/sda')"` — obfuscated, base64-encoded, concatenated and script-file forms keep the previous X handling
 
 
+### DBHub `execute_sql` protection (FR-11)
+
+DBHub's `execute_sql` tools are matched **strictly by tool name** (`/^(?:mcp__.*__)?execute_sql(?:_|$)/`): Pi adds `mcp__<server>__`, gateways such as ino2api-db add their own `<service>__` layer (e.g. `mcp__ino2api_db__dbhub__execute_sql`), DBHub appends `_<source>` for multi-source setups, and Pi may truncate long names with a hash suffix — every `__`-separated namespace layer before `execute_sql` is covered. Tool descriptions never trigger SQL enforcement, avoiding false positives on other tools; a matched tool's description is only used to parse connection id and dialect. `annotations.readOnlyHint` is never trusted. Classification is ported from DBHub v2.9.0 (MIT; license in `src/sql/vendor/DBHUB-LICENSE`): SQLite, SQL Server, Oracle, ClickHouse and DuckDB use keyword/scanner rules; MySQL/MariaDB run the vendored Omni Go WASM; PostgreSQL runs the vendored `libpg-query` 18.2.4 WASM. Only statements classified `read` are allowed.
+
+| Situation | build / chill | plan | yolo |
+| -- | -- | -- | -- |
+| `read` | allow | allow | allow |
+| `dml` / `ddl` / `admin` | ask (FR-11) | deny without dialog (`Use /build`) | allow |
+| `unknown` (unparseable, ambiguous quoting, unsupported/unknown dialect, missing/non-string `sql`, >100 KiB MySQL input, classifier error) | ask (FR-11, fail closed) | deny without dialog | allow |
+
+The ask dialog displays connection id, dialect, statement class with a plain-language reason, and the full original SQL. Pressing `s` approves only `sql:<mode>:<toolName>:<sha256(exact SQL text)>` — changing whitespace, comments, case, tool/connection or mode asks again. Classifier exceptions are caught inside the SQL guard and never reach the outer FR-7 fail-open. The function-name lists are a guardrail by name, not a privilege boundary (extensions and user-defined functions can do the same); least-privilege database accounts remain the security boundary.
+
 ## Threat Model & Residual Risks (must read)
 
 - Allowing executors inside the build trust domain = accepting the full capability of arbitrary code execution there. Script content can silently cross trust domains (write `~/.ssh`, network) — the permission system sees the command surface, not code behavior. **This extension is an in-process rule layer, not a sandbox**; use containers/disposable environments for real isolation
@@ -131,6 +144,7 @@ Two predicates are now critical in **all** modes, so `build` asks (and `plan` de
 - **Chill is a convenience tier, not a safety tier**: it allows arbitrary code execution (interpreters, build tools) and unparseable commands inside the session, exactly like build's trust domain — the only difference is it stops asking. Chill approvals are mode-scoped (`dangerous:<mode>:...`), so a chill approval never waives the same program in build
 - Under the PowerShell tool the POSIX-shaped `rm -rf /` (and `& "rm -rf /"`) normalizes to `remove-item` with the POSIX `/` path, which is not a drive-letter root, so it misses the remove-item blacklist and chill allows it; the bash tool is unaffected (`rm -rf /` still asks)
 - Interpreter literal payloads are matched with the **wide** critical predicate (the same one build/plan use), not the narrowed chill blacklist: `python3 -c "os.system('rm -rf ./dist')"` still asks in chill while the equivalent top-level `rm -rf ./dist` is allowed — interpreter literals stay conservative (one extra prompt over a hole)
+- SQL classification is static and dialect-aware, but cannot know user-defined functions or view definitions in the target database; treat its deny/ask decisions as a guardrail, not a database permission system (use least-privilege accounts). Unsupported/unknown dialects and classifier failures fall back to `unknown` (ask/deny, never silently allow)
 - `cmd /c "…"` payloads are not unwrapped as interpreter literals: `cmd /c "rm -rf /"` is allowed in chill (build still asks via wrapper danger FR-10). Under the PowerShell tool `bash -c "…"` is not treated as a wrapper either, so chill **and** build both allow it; the bash tool's `bash -c` keeps its wrapper marking and is unaffected
 - `mkfs*` is matched by a fixed **prefix rule** (any `mkfs.<fs>` form), so it cannot be removed by editing `criticalBashCommands`; conversely, entries you *add* to `criticalBashCommands` participate in the union but are not covered by that fixed rule
 - The `chmod` numeric rule matches the literal numeric token `777`/`0777`/`7777` only, in any argument position — it does not inspect effective permission bits (`chmod 40777`, `chmod a+rwx` and equivalent umask games are not critical)
@@ -188,26 +202,33 @@ Merged by layer (array fields are **union**-deduplicated across layers, non-arra
 
 ## Ask Dialog
 
-`ask` (= confirmation required) shows a 4-option selector + optional emacs input. All denies are `terminate:false` so the model immediately sees the `reason` and continues; only `Esc` hard terminate forces `true`.
+`ask` (= confirmation required) opens a `ctx.ui.custom` modal dialog. Focus starts on **`n` (deny)** so pressing `Enter` never accidentally allows; `h`/`l` (or `←`/`→`) cycle focus across `y → s → n → r → [e] → Esc`, and `Enter` activates the focused action. Pressing a shortcut key directly (`y`/`s`/`n`/`r`/`e`/`Esc`) also acts immediately. All denies are `terminate:false` so the model immediately sees the `reason` and continues; only `Esc` hard terminate forces `true`. Confirmation dialogs are serialized across concurrent tool calls (e.g. code-mode parallel calls); if the confirmation UI fails, the decision is deny.
 
 | Key | Action | terminate | Audit |
 | --- | --- | --- | --- |
 | `y` | allow once | — | `allow-after-ask` |
-| `s` | allow session (remembered as `<session>:<approvalKey>`) | — | `allow-after-ask` + `sessionApprovals` |
-| `n` | deny (default) | `false` (model continues) | `deny` |
+| `s` | allow session (remembered as `<session>:<approvalKey>`; for SQL the key is `sql:<mode>:<toolName>:<sha256(exact SQL)>`) | — | `allow-after-ask` + `sessionApprovals` |
+| `n` | deny (default when no UI) | `false` (model continues) | `deny` |
 | `r` | deny with reason → emacs input | `false` (fully replaces `denyFeedback` text, model continues) | `deny` + `customReason` (truncated, redacted) |
-| `Esc` (on select) | hard terminate — deny and stop | `true` (force) | `deny` + `terminatedByEsc` (`reason="[pi-permission] Denied by user — stopping."`) |
+| `Esc` (dialog) | hard terminate — deny and stop | `true` (force) | `deny` + `terminatedByEsc` (`reason="[pi-permission] Denied by user — stopping."`) |
+| `h` / `l` (or `←` / `→`) | cycle focus across `y s n r [e] Esc` | — | — |
+| `Enter` | activate the focused action (default focus is `n`) | depends on action | depends on action |
+| `e` (SQL dialog) | expand / collapse the original SQL (does not confirm) | — | — |
+| `↑`/`↓`/`PgUp`/`PgDn` (expanded SQL) | scroll the SQL within bounds | — | — |
 
-**`r` second layer** (`ctx.ui.input`, inherits `tui.input.*` emacs keys `C-a/e/k/u/f/b`): title `Deny reason — emacs keys, Enter submit, Esc to go back`, placeholder `e.g. use .env.example instead`. Empty (`trim()===""`) notifies `reason cannot be empty` and stays; `Esc` (`input===undefined`) returns to the 4-option select; `Enter` non-empty returns `{kind:"reason", customReason}` fully replacing the default reason as `[pi-permission] User denied: <custom>`. No UI (`rpc`/`print`) degrades to `notify` + `deny` with default.
+For SQL asks, the dialog shows the full original statement. Short SQL is displayed in full; long SQL is collapsed to 8 wrapped lines with `… N more lines — press e to expand`. Expanded text scrolls within the terminal height (header shows `lines X-Y of N`). Focusing `e` and pressing `Enter` toggles expand/collapse without closing the dialog.
+
+**`r` second layer** (`ctx.ui.input`, inherits `tui.input.*` emacs keys `C-a/e/k/u/f/b`): title `Deny reason — emacs keys, Enter submit, Esc to go back`, placeholder `e.g. use .env.example instead`. Empty (`trim()===""`) notifies `reason cannot be empty` and stays; `Esc` (`input===undefined`) returns to the dialog; `Enter` non-empty returns `{kind:"reason", customReason}` fully replacing the default reason as `[pi-permission] User denied: <custom>`. No UI (`rpc`/`print`) degrades to `notify` + `deny` with default.
 
 ```
-ask → select [y/s/n/r]
-  ├─ y/s → allow (+ s remembered)
-  ├─ n   → deny (default, terminate:false → model continues)
-  ├─ r   → input (emacs)
-  │        ├─ non-empty Enter → deny with reason (fully replaces, terminate:false)
-  │        ├─ empty Enter     → stay (notify)
-  │        └─ Esc             → back to select
+ask → dialog [y/s/n/r] (+ e for long SQL), default focus n
+  ├─ h/l (←/→) → cycle focus · Enter → activate focused action
+  ├─ direct y/s/n/r/e/Esc → act immediately
+  │        ├─ r → input (emacs)
+  │        │      ├─ non-empty Enter → deny with reason (fully replaces, terminate:false)
+  │        │      ├─ empty Enter     → stay (notify)
+  │        │      └─ Esc             → back to dialog
+  │        └─ e (SQL) → expand/collapse without closing
   └─ Esc  → deny + hard terminate (force true)
 ```
 

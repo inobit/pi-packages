@@ -52,10 +52,12 @@ Pi coding agent 的权限控制扩展：按「效果可证明性 × 信任域」
 | `config.ts` | DEFAULT_CONFIG 四注册表（读者/W/危险/严重）+ 分层合并（数组并集，非数组值守卫跳过）+ getAgentDir + normalizeChillSensitiveAction / normalizeDefaultMode |
 | `mode.ts` | plan/build/chill/yolo 状态机（`getMode`/`setMode` 带 fallback，默认 build）、/plan /build /chill /yolo 命令、Alt+P 快捷键（plan→build→chill→plan）、系统提示注入（plan 常驻；build/yolo 切入首轮一次性公告；plan→chill 复用 `BUILD_SWITCH_NOTICE` 只读纠正，build/yolo→chill 零注入） |
 | `tools.ts` | `/readonly-tools` 三级管理（session/project/global，每层只改自己，其他层锁定） |
-| `ui.ts` | y/s/n/r 四选项确认弹窗（r 进 emacs 输入自定义理由），无 UI 环境降级为 deny |
+| `ui.ts` | `ctx.ui.custom` 自定义确认弹窗：默认焦点 n、h/l（←/→）在 y/s/n/r/e/Esc 上移动焦点 + Enter 选中，直接按快捷键立即生效、SQL 折叠（e）/展开滚动（↑/↓/PgUp/PgDn）、并发确认串行队列；无 UI 或 UI 异常降级为 deny |
 | `audit.ts` | review/debug 双流 JSONL 日志：脱敏、字段宽度上限、按项目分目录、0600、大小轮转 |
+| `sql-guard.ts` | DBHub `execute_sql` 识别与 FR-11 决策：仅按名称正则识别（覆盖 Pi `mcp__<server>__` + 网关 `<service>__` 多层 `__` 前缀、DBHub `_<source>` 与截断后缀；description 绝不触发判定，只解析连接 id 与方言）、模式语义（build/chill ask、plan deny、yolo 跳过）、分类异常内部转 unknown、SQL 原文 sha256 批准键 |
+| `sql/` | 移植自 DBHub v2.9.0（MIT）的 SQL 只读分类器（`sql-access-policy`/`allowed-keywords`/`sql-parser`/`postgres-sql`/`mysql-*`/`read-only-rules`/`statement-class`/`omni-runtime`）+ `vendor/`（Omni 与 libpg-query WASM 资产及许可，见 `vendor/README.md`） |
 
-依赖方向：`index → decision / config / mode / tools / ui / audit`；`decision → bash / powershell / path / config`。
+依赖方向：`index → decision / sql-guard / config / mode / tools / ui / audit`；`decision → bash / powershell / path / config`；`sql-guard → sql/*`。
 
 ## 设计约束（改动前必读）
 
@@ -69,4 +71,7 @@ Pi coding agent 的权限控制扩展：按「效果可证明性 × 信任域」
 - **find 起始路径识别**依赖带值选项表（FIND_OPTION_WITH_VALUE），扩充 find 相关处理时同步维护；省略起始路径默认 `.`
 - **启动器剥离清单扩充必须配边界测试**：嵌套组合（sudo env nice timeout）、各家 flag（env -i/-u、timeout 30s、nice -n 5、time -p）、裸启动器回退；sudo/su 永不剥离
 - **deny 文案三层纪律**：指令式而非解释式；用户拒绝（n 键）后缀 `User declined; do not retry this operation or variants.` 强停含变体；禁 bypass/work around 类措辞、禁教模型自行切模式；改文案同步回归断言
+- **SQL 分类器与上游同步**：`src/sql/` 的规则/解析器移植自 DBHub v2.9.0（commit `4776bfd`，MIT，保留 `vendor/DBHUB-LICENSE`）；改动分类逻辑时必须对照上游 `src/utils/__tests__/read-only-matrix.test.ts` 等测试矩阵并保留 vendor 许可/NOTICES，不得自创关键词规则
+- **SQL 模式语义**：yolo 不分类直接放行；plan 只读放行、非只读/unknown 不弹窗直接 deny 并提示 `/build`；chill 仍需弹窗（SQL 拦截必须位于 chill 通用放行之前）；不信任 `annotations.readOnlyHint`
+- **确认弹窗契约**：`ctx.ui.custom` 自定义弹窗默认焦点落在 `n`（避免 Enter 误放行），`h`/`l`/`←`/`→` 在 `y s n r [e] Esc` 上循环移动焦点、`Enter` 选中当前焦点；直接按快捷键仍立即生效；SQL 展开/收拢只响应 `e` 或聚焦 `e` 后按 Enter；并发确认经 `createConfirmer` 内部队列串行
 - **测试非交互运行**：`CI=true pnpm --filter @inobit/pi-permission test`（vitest 检测到 TTY 会进 watch 模式挂死）；软链/边界类 fixture 放 homedir 下，勿放 `/tmp`（trusted 前缀会掩盖越界）

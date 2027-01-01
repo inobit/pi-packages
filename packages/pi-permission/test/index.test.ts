@@ -14,21 +14,55 @@ type EventHandler = (event: unknown, ctx: unknown) => unknown;
 process.env.PI_CODING_AGENT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "pi-permission-agent-"));
 
 function makeCtx(cwd: string, overrides: Record<string, unknown> = {}) {
+  const ui: Record<string, unknown> = {
+    notify: () => {},
+    setStatus: () => {},
+    confirm: async () => true,
+    select: async () => "n: 拒绝",
+    input: async () => undefined,
+  };
   return {
     cwd,
     hasUI: false,
     mode: "print" as const,
     isProjectTrusted: () => false,
-    ui: {
-      notify: () => {},
-      setStatus: () => {},
-      confirm: async () => true,
-      select: async () => "n: 拒绝",
-      input: async () => undefined,
-    },
+    ui,
     sessionManager: { getSessionId: () => "test-session" },
     ...overrides,
   };
+}
+
+const fakeTheme = { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text, bold: (text: string) => text };
+const fakeTui = { terminal: { rows: 40 }, requestRender: () => {} };
+
+interface DialogComponent {
+  handleInput(data: string): void;
+  render?(width: number): string[];
+  invalidate?(): void;
+}
+
+/** 模拟 ctx.ui.custom：每次弹窗按给定按键序列驱动，返回调用次数计数。 */
+function customDialog(sequences: string[][]): { fn: (factory: never) => Promise<unknown>; calls: () => number } {
+  let call = 0;
+  const fn = async (factory: (tui: never, theme: never, kb: never, done: (r: unknown) => void) => DialogComponent) => {
+    const keys = sequences[Math.min(call, sequences.length - 1)] ?? [];
+    call++;
+    return await new Promise((resolve) => {
+      let settled = false;
+      const done = (value: unknown) => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      const comp = factory(fakeTui as never, fakeTheme as never, {} as never, done);
+      comp.render?.(80);
+      for (const key of keys) {
+        if (settled) break;
+        comp.handleInput(key);
+      }
+    });
+  };
+  return { fn: fn as never, calls: () => call };
 }
 
 function makePi(cwd: string) {
@@ -468,7 +502,7 @@ describe("index.ts 工厂装配", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-permission-factory-"));
     const pi = makePi(dir);
     factory(pi as never);
-    const ctx = makeCtx(dir, { hasUI: true, ui: { notify: () => {}, select: async () => "n: deny" } });
+    const ctx = makeCtx(dir, { hasUI: true, ui: { notify: () => {}, custom: customDialog([["n"]]).fn } });
     const result = await pi.emit("tool_call", {
       type: "tool_call",
       toolCallId: "6",
@@ -589,7 +623,7 @@ describe("deny with reason 交互（ask 扩展）", () => {
       hasUI: true,
       ui: {
         notify: () => {},
-        select: async () => "r: deny with reason",
+        custom: customDialog([["r"]]).fn,
         input: async () => "use placeholder",
         setStatus: () => {},
       },
@@ -614,7 +648,7 @@ describe("deny with reason 交互（ask 扩展）", () => {
       hasUI: true,
       ui: {
         notify: () => {},
-        select: async () => "r: deny with reason",
+        custom: customDialog([["r"]]).fn,
         input: async () => "do not use this file",
         setStatus: () => {},
       },
@@ -638,7 +672,7 @@ describe("deny with reason 交互（ask 扩展）", () => {
       hasUI: true,
       ui: {
         notify: (msg: string) => notifies.push(msg),
-        select: async () => "r: deny with reason",
+        custom: customDialog([["r"]]).fn,
         input: async () => {
           inputCalls++;
           return inputCalls === 1 ? "" : "valid reason";
@@ -656,19 +690,16 @@ describe("deny with reason 交互（ask 扩展）", () => {
     expect(inputCalls).toBe(2);
   });
 
-  it("input Esc 回到 select：r → Esc → n，最终 deny with default", async () => {
+  it("input Esc 回到弹窗：r → Esc → n，最终 deny with default", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-permission-reason-"));
     const pi = makePi(dir);
     factory(pi as never);
-    let selectCalls = 0;
+    const dialog = customDialog([["r"], ["n"]]);
     const ctx = makeCtx(dir, {
       hasUI: true,
       ui: {
         notify: () => {},
-        select: async () => {
-          selectCalls++;
-          return selectCalls === 1 ? "r: deny with reason" : "n: deny";
-        },
+        custom: dialog.fn,
         input: async () => undefined,
         setStatus: () => {},
       },
@@ -678,12 +709,12 @@ describe("deny with reason 交互（ask 扩展）", () => {
       { type: "tool_call", toolCallId: "r4", toolName: "bash", input: { command: "git push" } },
       ctx,
     )) as { block: boolean; reason: string; terminate: boolean };
-    expect(selectCalls).toBe(2);
+    expect(dialog.calls()).toBe(2);
     expect(result.reason).toMatch(/User declined; do not retry this operation or variants/);
     expect(result.terminate).toBe(false);
   });
 
-  it("select Esc 硬终止：返回 Denied by user — stopping 且 terminate:true", async () => {
+  it("弹窗 Esc 硬终止：返回 Denied by user — stopping 且 terminate:true", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-permission-reason-"));
     fs.writeFileSync(path.join(dir, ".env"), "KEY=1");
     const pi = makePi(dir);
@@ -692,7 +723,7 @@ describe("deny with reason 交互（ask 扩展）", () => {
       hasUI: true,
       ui: {
         notify: () => {},
-        select: async () => undefined,
+        custom: customDialog([["\x1b"]]).fn,
         input: async () => "should not be called",
         setStatus: () => {},
       },
@@ -716,8 +747,8 @@ describe("deny with reason 交互（ask 扩展）", () => {
       hasUI: false,
       ui: {
         notify: () => {},
-        select: async () => {
-          throw new Error("select should not be called without UI");
+        custom: async () => {
+          throw new Error("custom should not be called without UI");
         },
         input: async () => {
           inputCalled = true;
@@ -771,9 +802,9 @@ describe("FR-10 批准键模式隔离（回归：build 批准不得泄漏到 pla
     const pi = makePi(dir);
     factory(pi as never);
     const ctx = makeCtx(dir);
-    ctx.hasUI = true; // 否则 confirmer 无 UI 降级拒绝，不经过 select
+    ctx.hasUI = true; // 否则 confirmer 无 UI 降级拒绝，不经过弹窗
     // build 下 FR-10 ask（跨域 X 引用）→ 选 s
-    ctx.ui.select = async () => "s: allow session";
+    ctx.ui.custom = customDialog([["s"]]).fn;
     const buildEvent = {
       type: "tool_call",
       toolCallId: "b1",
@@ -784,9 +815,9 @@ describe("FR-10 批准键模式隔离（回归：build 批准不得泄漏到 pla
     // 同会话切 plan 后，同程序 X 命令必须仍然 ask（而非静默放行）
     await pi.commands.get("plan")!.handler("", ctx);
     let asked = false;
-    ctx.ui.select = async () => {
+    ctx.ui.custom = async (factory: never) => {
       asked = true;
-      return "n: deny";
+      return await customDialog([["n"]]).fn(factory);
     };
     const planEvent = {
       type: "tool_call",
@@ -840,16 +871,16 @@ describe("defaultMode 接线与批准键模式隔离（chill）", () => {
     const pi = makePi(dir);
     factory(pi as never);
     const ctx = makeCtx(dir, { hasUI: true });
-    ctx.ui.select = async () => "s: allow session";
+    ctx.ui.custom = customDialog([["s"]]).fn;
     await pi.commands.get("chill")!.handler("", ctx);
     const chillEvent = { type: "tool_call", toolCallId: "c1", toolName: "bash", input: { command: "rm -rf /tmp/pi-permission-x" } };
     await pi.emit("tool_call", chillEvent as never, ctx);
     // 同会话切 build：同 critical 程序必须重新 ask（chill 的会话级批准不得泄漏）
     await pi.commands.get("build")!.handler("", ctx);
     let asked = false;
-    ctx.ui.select = async () => {
+    ctx.ui.custom = async (factory: never) => {
       asked = true;
-      return "n: deny";
+      return await customDialog([["n"]]).fn(factory);
     };
     await pi.emit("tool_call", { ...chillEvent, toolCallId: "b1" } as never, ctx);
     expect(asked).toBe(true);
@@ -863,15 +894,15 @@ describe("defaultMode 接线与批准键模式隔离（chill）", () => {
       const pi = makePi(dir);
       factory(pi as never);
       const ctx = makeCtx(dir, { hasUI: true });
-      ctx.ui.select = async () => "s: allow session";
+      ctx.ui.custom = customDialog([["s"]]).fn;
       await pi.commands.get("chill")!.handler("", ctx);
       const readEvent = { type: "tool_call", toolCallId: "r1", toolName: "read", input: { path: ".env" } };
       await pi.emit("tool_call", readEvent as never, ctx);
       await pi.commands.get("build")!.handler("", ctx);
       let asked = false;
-      ctx.ui.select = async () => {
+      ctx.ui.custom = async (factory: never) => {
         asked = true;
-        return "n: deny";
+        return await customDialog([["n"]]).fn(factory);
       };
       await pi.emit("tool_call", { ...readEvent, toolCallId: "r2" } as never, ctx);
       expect(asked).toBe(true);
@@ -899,5 +930,214 @@ describe("defaultMode 接线与批准键模式隔离（chill）", () => {
     } finally {
       restore();
     }
+  });
+});
+
+describe("execute_sql 拦截集成（FR-11）", () => {
+  const SQL_TOOLS = [
+    { name: "mcp__dbhub__execute_sql_app", description: "Execute SQL queries on the 'app' postgres database" },
+    { name: "execute_sql", description: "Execute SQL queries on the sqlite database" },
+    { name: "mcp__dbhub__execute_sql_b", description: "Execute SQL queries on the 'b' mysql database" },
+  ];
+
+  function makeSqlPi(dir: string) {
+    const pi = makePi(dir);
+    pi.getAllTools = () => [
+      { name: "read" },
+      { name: "write" },
+      { name: "bash" },
+      ...SQL_TOOLS,
+    ];
+    factory(pi as never);
+    return pi;
+  }
+
+  const sqlEvent = (toolName: string, sql: unknown, extra: Record<string, unknown> = {}) => ({
+    type: "tool_call",
+    toolCallId: "sql-1",
+    toolName,
+    input: { sql },
+    ...extra,
+  });
+
+  it("build：只读 SQL 放行（非 code 与 code 嵌套调用）", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-permission-sql-"));
+    const pi = makeSqlPi(dir);
+    const ctx = makeCtx(dir);
+    await expect(pi.emit("tool_call", sqlEvent("mcp__dbhub__execute_sql_app", "SELECT * FROM users"), ctx)).resolves.toBeUndefined();
+    await expect(
+      pi.emit("tool_call", sqlEvent("mcp__dbhub__execute_sql_app", "SELECT 1", { parentToolCallId: "parent-1/0" }), ctx),
+    ).resolves.toBeUndefined();
+  });
+
+  it("build：非只读 SQL 弹窗，y 放行；n 拒绝且明确不要重试/改写变体；Esc 硬终止", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-permission-sql-"));
+    const pi = makeSqlPi(dir);
+
+    const ctxYes = makeCtx(dir, { hasUI: true, ui: { notify: () => {}, custom: customDialog([["y"]]).fn } });
+    await expect(
+      pi.emit("tool_call", sqlEvent("mcp__dbhub__execute_sql_app", "DELETE FROM users WHERE id = 1"), ctxYes),
+    ).resolves.toBeUndefined();
+
+    const ctxNo = makeCtx(dir, { hasUI: true, ui: { notify: () => {}, custom: customDialog([["n"]]).fn } });
+    const denied = (await pi.emit(
+      "tool_call",
+      sqlEvent("mcp__dbhub__execute_sql_app", "DELETE FROM users WHERE id = 1", { parentToolCallId: "parent-2/0" }),
+      ctxNo,
+    )) as { block: boolean; reason: string; terminate: boolean };
+    expect(denied.block).toBe(true);
+    expect(denied.terminate).toBe(false);
+    expect(denied.reason).toContain("non-readonly SQL requires confirmation");
+    expect(denied.reason).toContain("do not retry this SQL or rewritten variants");
+
+    const ctxEsc = makeCtx(dir, { hasUI: true, ui: { notify: () => {}, custom: customDialog([["\x1b"]]).fn } });
+    const terminated = (await pi.emit(
+      "tool_call",
+      sqlEvent("mcp__dbhub__execute_sql_app", "DROP TABLE users", { parentToolCallId: "parent-3/0" }),
+      ctxEsc,
+    )) as { block: boolean; reason: string; terminate: boolean };
+    expect(terminated).toMatchObject({ block: true, terminate: true });
+    expect(terminated.reason).toContain("Denied by user — stopping.");
+  });
+
+  it("无 UI 环境：非只读 SQL 默认拒绝（不静默放行）", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-permission-sql-"));
+    const pi = makeSqlPi(dir);
+    const result = (await pi.emit(
+      "tool_call",
+      sqlEvent("mcp__dbhub__execute_sql_app", "INSERT INTO t VALUES (1)"),
+      makeCtx(dir, { hasUI: false }),
+    )) as { block: boolean; reason: string; terminate: boolean };
+    expect(result).toMatchObject({ block: true, terminate: false });
+    expect(result.reason).toContain("do not retry this SQL or rewritten variants");
+  });
+
+  it("plan：只读放行，非只读直接 deny 不弹窗并指向 /build（含 code 嵌套调用）", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-permission-sql-"));
+    const pi = makeSqlPi(dir);
+    const dialog = customDialog([["y"]]);
+    const ctx = makeCtx(dir, { hasUI: true, ui: { notify: () => {}, custom: dialog.fn } });
+    await pi.commands.get("plan")!.handler("", ctx);
+    await expect(pi.emit("tool_call", sqlEvent("mcp__dbhub__execute_sql_app", "SELECT 1"), ctx)).resolves.toBeUndefined();
+    await expect(
+      pi.emit("tool_call", sqlEvent("execute_sql", "SELECT 1"), ctx),
+    ).resolves.toBeUndefined();
+    const denied = (await pi.emit(
+      "tool_call",
+      sqlEvent("mcp__dbhub__execute_sql_app", "UPDATE t SET a = 1", { parentToolCallId: "parent-4/0" }),
+      ctx,
+    )) as { block: boolean; reason: string; terminate: boolean };
+    expect(denied).toMatchObject({ block: true, terminate: false });
+    expect(denied.reason).toContain("Plan mode forbids non-readonly SQL");
+    expect(denied.reason).toContain("/build");
+    expect(dialog.calls()).toBe(0);
+  });
+
+  it("chill：只读放行，非只读仍需弹窗确认", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-permission-sql-"));
+    const pi = makeSqlPi(dir);
+    const dialog = customDialog([["n"]]);
+    const ctx = makeCtx(dir, { hasUI: true, ui: { notify: () => {}, custom: dialog.fn } });
+    await pi.commands.get("chill")!.handler("", ctx);
+    await expect(pi.emit("tool_call", sqlEvent("mcp__dbhub__execute_sql_app", "SELECT 1"), ctx)).resolves.toBeUndefined();
+    const denied = (await pi.emit("tool_call", sqlEvent("mcp__dbhub__execute_sql_app", "DROP TABLE t"), ctx)) as {
+      block: boolean;
+    };
+    expect(denied.block).toBe(true);
+    expect(dialog.calls()).toBe(1);
+  });
+
+  it("yolo：直接放行非只读 SQL，不分类不弹窗", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-permission-sql-"));
+    const pi = makeSqlPi(dir);
+    const ctx = makeCtx(dir, { hasUI: true, ui: { notify: () => {}, select: async () => "y: confirm yolo" } });
+    await pi.commands.get("yolo")!.handler("", ctx);
+    const ctxNoUi = makeCtx(dir);
+    await expect(pi.emit("tool_call", sqlEvent("mcp__dbhub__execute_sql_app", "DROP TABLE t"), ctxNoUi)).resolves.toBeUndefined();
+  });
+
+  it("会话批准 key 收窄：仅同一模式+同一工具+SQL 原文完全一致才复用", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-permission-sql-"));
+    const pi = makeSqlPi(dir);
+    const sql = "DELETE FROM users WHERE id = 1";
+    const approveDialog = customDialog([["s"]]);
+    let asks = 0;
+    const denyCustom = customDialog([["n"]]);
+    const ctx = makeCtx(dir, {
+      hasUI: true,
+      ui: {
+        notify: () => {},
+        custom: async (factory: never) => {
+          asks++;
+          return await approveDialog.fn(factory);
+        },
+      },
+    });
+    await expect(pi.emit("tool_call", sqlEvent("mcp__dbhub__execute_sql_app", sql), ctx)).resolves.toBeUndefined();
+
+    // 原文完全一致：复用会话批准，不再弹窗
+    const before = asks;
+    await expect(pi.emit("tool_call", sqlEvent("mcp__dbhub__execute_sql_app", sql), ctx)).resolves.toBeUndefined();
+    expect(asks).toBe(before);
+
+    // 改空白（原文不同）：重新弹窗
+    const changedCtx = { ...ctx, ui: { ...ctx.ui, custom: denyCustom.fn } };
+    const whitespace = (await pi.emit(
+      "tool_call",
+      sqlEvent("mcp__dbhub__execute_sql_app", `${sql} `),
+      changedCtx,
+    )) as { block: boolean };
+    expect(whitespace.block).toBe(true);
+
+    // 换工具名（连接不同）：重新弹窗
+    const otherTool = (await pi.emit(
+      "tool_call",
+      sqlEvent("execute_sql", sql),
+      changedCtx,
+    )) as { block: boolean };
+    expect(otherTool.block).toBe(true);
+
+    // 换模式（chill 批准不得免问 build 之外的隔离）：同一 SQL 在 chill 下重新弹窗
+    await pi.commands.get("chill")!.handler("", ctx);
+    const otherMode = (await pi.emit(
+      "tool_call",
+      sqlEvent("mcp__dbhub__execute_sql_app", sql),
+      changedCtx,
+    )) as { block: boolean };
+    expect(otherMode.block).toBe(true);
+    expect(asks).toBe(before);
+  });
+
+  it("未知方言/解析失败按 unknown 弹窗，plan 下直接 deny", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-permission-sql-"));
+    const pi = makeSqlPi(dir);
+    pi.getAllTools = () => [
+      { name: "sqlite" },
+      { name: "mcp__dbhub__execute_sql_unknown", description: "Execute SQL queries on the 'unknown' mongodb database" },
+      { name: "mcp__dbhub__not_sql", description: "Execute SQL queries on the 'app' sqlite database" },
+    ];
+    const dialog = customDialog([["n"]]);
+    const ctx = makeCtx(dir, { hasUI: true, ui: { notify: () => {}, custom: dialog.fn } });
+    const denied = (await pi.emit(
+      "tool_call",
+      sqlEvent("mcp__dbhub__execute_sql_unknown", "SELECT 1"),
+      ctx,
+    )) as { block: boolean; reason: string };
+    expect(denied.block).toBe(true);
+    expect(denied.reason).toContain("unclassified SQL requires confirmation");
+    // 工具名不匹配时，即使 description 含 DBHub 句式也不得拦截（不误杀）
+    await expect(
+      pi.emit("tool_call", sqlEvent("mcp__dbhub__not_sql", "DELETE FROM t"), ctx),
+    ).resolves.toBeUndefined();
+    expect(dialog.calls()).toBe(1);
+    await pi.commands.get("plan")!.handler("", ctx);
+    const planDenied = (await pi.emit(
+      "tool_call",
+      sqlEvent("mcp__dbhub__execute_sql_unknown", "SELECT 1"),
+      ctx,
+    )) as { block: boolean; reason: string };
+    expect(planDenied.block).toBe(true);
+    expect(planDenied.reason).toContain("Plan mode forbids non-readonly SQL");
+    expect(dialog.calls()).toBe(1);
   });
 });

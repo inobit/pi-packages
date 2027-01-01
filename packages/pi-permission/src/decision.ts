@@ -20,6 +20,18 @@ import { findGitRoot, isSensitivePath, isTrustedPath, isWithinProject, resolveCw
 
 export type DecisionAction = "allow" | "ask" | "deny";
 
+/** SQL 确认弹窗展示的原始 SQL 与来源元数据。 */
+export interface DecisionSql {
+  /** 完整 SQL 原文（不截断，供弹窗折叠/滚动查看）。 */
+  text: string;
+  /** 数据库方言（或未识别的原始类型）。 */
+  dialect?: string;
+  /** DBHub 连接 source id（单 source 时缺省）。 */
+  sourceId?: string;
+  /** 分类结果：read/dml/ddl/admin/unknown。 */
+  statementClass?: string;
+}
+
 export interface Decision {
   action: DecisionAction;
   /** 命中规则标识。 */
@@ -29,6 +41,8 @@ export interface Decision {
   details?: string[];
   /** 会话批准记忆键用的程序标识（危险/不透明段取最严段；git 子命令为 `git:<sub>`）。 */
   approvalId?: string;
+  /** SQL 调用（FR-11）附带的原始 SQL 块。 */
+  sql?: DecisionSql;
 }
 
 export type WorkMode = "build" | "plan" | "yolo" | "chill";

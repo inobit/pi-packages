@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.4.0] - 2027-01-01
+
+### Added
+
+- **DBHub `execute_sql` protection (FR-11)**: DBHub's `execute_sql` tool by tool name only (`/^(?:mcp__.*__)?execute_sql(?:_|$)/`, covering Pi's `mcp__<server>__` plus gateway-added `<service>__` namespace layers such as `mcp__ino2api_db__dbhub__execute_sql`, multi-source `execute_sql_<id>` variants and Pi-truncated suffixes; descriptions never trigger SQL enforcement and are only used to parse connection id and dialect) is classified before it runs. Classification is ported from DBHub v2.9.0 (MIT, license in `src/sql/vendor/DBHUB-LICENSE`) with no npm runtime dependency: SQLite, SQL Server, Oracle, ClickHouse and DuckDB use the keyword/scanner classifier; MySQL/MariaDB use the vendored Omni Go WASM (`adapter.wasm`, `wasm_exec.cjs`, `NOTICES`); PostgreSQL uses the vendored `libpg-query` 18.2.4 WASM. Only `read` SQL is allowed. Non-read-only (`dml`/`ddl`/`admin`), `unknown` (unparseable, ambiguous quoting, unsupported/unknown dialect, missing or non-string `sql`, >100 KiB MySQL input) and classifier errors ask in `build`/`chill`, are denied without a dialog in `plan` (`Use /build`), and are skipped in `yolo`. Classification failures are caught inside the SQL guard and never reach the outer FR-7 fail-open.
+- **Custom confirmation dialog**: `ask` dialogs now use `ctx.ui.custom` instead of `ctx.ui.select`. Focus defaults to **`n` (deny)** so `Enter` never accidentally allows; `h`/`l` (or `←`/`→`) cycle focus across `y s n r [e] Esc` and `Enter` activates the focused action, while direct shortcut keys still work immediately. Key labels are bold and the focused key uses the warning (yellow) foreground color. The dialog shows title, details and (for SQL) the full original statement with connection id, dialect, statement class and a plain-language reason. Long SQL is collapsed (8 wrapped lines) with `… N more lines — press e to expand`; `e` toggles expand/collapse (also via Enter when focused) and `↑`/`↓`/`PgUp`/`PgDn` scroll the expanded text within bounds. `y`/`s`/`n`/`r`/`Esc` keep their existing meanings; confirmation dialogs are serialized so parallel code-mode tool calls queue one at a time. Confirmation UI failures default to deny.
+
+### Changed
+
+- **SQL session approvals are narrow**: pressing `s` on a SQL confirmation approves only `sql:<mode>:<toolName>:<sha256(exact SQL text)>`. Any change to whitespace, comments, case, connection/tool name or mode asks again; the SQL text is never trimmed or normalized for the key.
+- SQL denial feedback for user-declined calls explicitly tells the model `User declined; do not retry this SQL or rewritten variants.`
+- Development/test baseline moved to `@earendil-works/pi-coding-agent` 1.12.0 and `typebox` 1.3.27 (package `peerDependencies` lower bounds are unchanged at `>=0.87.1`).
+
 ## [1.3.1] - 2026-11-19
 
 ### Fixed

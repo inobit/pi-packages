@@ -9,6 +9,7 @@ import { BUILD_SWITCH_NOTICE, ModeStore, PLAN_SYSTEM_PROMPT, registerModeCommand
 import { registerToolsCommand } from "./tools.ts";
 import { createConfirmer, type Confirmer } from "./ui.ts";
 import { createAuditor, type Auditor } from "./audit.ts";
+import { decideSqlRequest, isSqlTool, SQL_RULE } from "./sql-guard.ts";
 
 /** 跨域写目标的会话批准记忆粒度：target 所在父目录（避免同目录反复首问）。 */
 function crossDomainParentKey(detail: string | undefined): string | undefined {
@@ -31,6 +32,9 @@ function approvalKey(decision: Decision, toolName: string, detail: string | unde
     case "FR-10":
       // 键含工具名（review P2-2）：powershell 下批准的执行器不得免问 bash 同名 X 程序，反之亦然
       return `unverified:${toolName}:${mode}:${decision.approvalId ?? toolName}`;
+    case "FR-11":
+      // SQL 批准按原文哈希收窄：仅同一模式、同一工具、SQL 原文完全一致才复用
+      return `sql:${mode}:${toolName}:${decision.approvalId ?? d}`;
     case "FR-7":
       return `fail-closed:${toolName}`;
     case "FR-8":
@@ -46,6 +50,7 @@ const CONFIG_HINTS: Record<string, string> = {
   "FR-3": "Approve once, or keep write targets inside the project/trusted paths",
   "FR-4": "'s' approves this program for the whole session",
   "FR-10": "'s' approves this program for the session; restructuring into simpler verifiable commands is also welcome",
+  "FR-11": "'s' approves this exact SQL for the session; edit the SQL to change it",
   "FR-8": "Use /build for write operations",
 };
 /** shellTools 类别名（NFR-4）：`exec_command` 与 bash 同规则判定。 */
@@ -57,6 +62,16 @@ function toolIsBashLike(event: ToolCallEvent): boolean {
 /** pi 0.84.3+ Windows 可选 powershell 工具（input schema 与 bash 相同：{ command, timeout?}）。 */
 function toolIsPowerShell(event: ToolCallEvent): boolean {
   return event.toolName === "powershell";
+}
+
+/** 按工具名取注册描述（DBHub execute_sql 的描述含连接 id 与方言）。 */
+function toolDescriptionFor(pi: ExtensionAPI, name: string): string | undefined {
+  try {
+    const entry = pi.getAllTools().find((tool) => tool.name === name);
+    return typeof entry?.description === "string" ? entry.description : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** 从 ask 决策中提取用于批准记忆的详情（首个路径或原始命令）。 */
@@ -159,7 +174,16 @@ export default function (pi: ExtensionAPI) {
       let decision: Decision;
       let toolName: string;
       let commandDetail: string | undefined;
-      if (isToolCallEventType("bash", event) || toolIsBashLike(event)) {
+      const sqlDecision = await decideSqlRequest({
+        mode,
+        toolName: event.toolName,
+        description: isSqlTool(event.toolName) ? toolDescriptionFor(pi, event.toolName) : undefined,
+        input: event.input as Record<string, unknown>,
+      });
+      if (sqlDecision) {
+        toolName = event.toolName;
+        decision = sqlDecision;
+      } else if (isToolCallEventType("bash", event) || toolIsBashLike(event)) {
         const bashInput = event.input as unknown as { command: string };
         toolName = "bash";
         commandDetail = bashInput.command;
@@ -212,6 +236,13 @@ export default function (pi: ExtensionAPI) {
             terminate: false,
           };
         }
+        if (decision.rule === SQL_RULE && opts.userDeclined) {
+          return {
+            block: true,
+            reason: `${decision.reason} User declined; do not retry this SQL or rewritten variants.`,
+            terminate: false,
+          };
+        }
         const suffix = opts.userDeclined
           ? " User declined; do not retry this operation or variants."
           : " Do not retry as-is.";
@@ -231,10 +262,12 @@ export default function (pi: ExtensionAPI) {
       const hintKeyId = `${key}:${decision.rule}`;
       const hintShown = sessionHintShown.has(hintKeyId);
       sessionHintShown.add(hintKeyId);
+      const sqlDanger = decision.sql?.statementClass === "ddl" || decision.sql?.statementClass === "admin";
       const choice = await confirmer.confirm(ctx, {
         title: decision.reason,
         details: [...(decision.details ?? []), ...(hintShown ? [] : [`hint: ${CONFIG_HINTS[decision.rule] ?? "approve or deny"}`])],
-        dangerLevel: decision.rule === "FR-4" || decision.rule === "FR-10" ? "danger" : "warning",
+        dangerLevel: decision.rule === "FR-4" || decision.rule === "FR-10" || sqlDanger ? "danger" : "warning",
+        ...(decision.sql ? { sql: decision.sql } : {}),
       });
       if (choice === "yes" || choice === "session") {
         if (choice === "session") sessionApprovals.add(`${key}:${approveKey}`);

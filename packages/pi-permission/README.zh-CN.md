@@ -23,11 +23,12 @@
 
 ## 特性
 
-- 零第三方依赖（除 pi 核心包），纯本地确定性决策，fail-closed 绝不静默放行
+- 无 npm 运行时依赖（仅 peerDependencies 声明 pi 核心包）；SQL 分类器 vendor 上游 WASM 资产于 `src/sql/vendor/` —— 纯本地确定性决策，fail-closed 绝不静默放行
 - 只读/写精确区分到路径粒度，符号链接/相对路径不可绕过，cd 后相对路径正确判定
 - 敏感文件规则跨所有工具 + bash 统一生效
 - trusted 临时目录（`/tmp`）豁免：plan/build 下 /tmp 内读写直接放行（计划中用临时文件验证计算友好），危险/敏感判定不受影响
 - 高频必需操作（`cat`/`grep`/`ls`/`git status`/`sleep` 等）零打扰
+- DBHub `execute_sql` 拦截：只读 SQL 放行，非只读/无法判定 SQL 弹窗确认（plan 下直接 deny，yolo 跳过），弹窗可折叠/展开/滚动查看完整 SQL
 
 ## 安装
 
@@ -112,6 +113,18 @@ PS     Format-Volume、diskpart、Remove-Computer、Restart-Computer、Stop-Comp
 - 裸 `chmod 777 <file>` / `chmod 0777`——只匹配数字 token `0?777`；符号形态（`a+rwx`、`u=rwx,go=rwx`）与 `chmod 644` 不受影响
 - 解释器字面载荷命中 critical 命令：`python3 -c "os.system('rm -rf /')"`、`node -e "require('child_process').exec('dd if=/dev/zero of=/dev/sda')"`；混淆、base64 编码、拼接与脚本文件形态维持原有 X 处理
 
+### DBHub `execute_sql` 保护（FR-11）
+
+DBHub 的 `execute_sql` 工具**严格按工具名匹配**（`/^(?:mcp__.*__)?execute_sql(?:_|$)/`）：Pi 加 `mcp__<server>__` 前缀，ino2api-db 等网关再叠加一层 `<service>__`（如 `mcp__ino2api_db__dbhub__execute_sql`），DBHub 多 source 追加 `_<source>`，超长名称 Pi 还会截断加 hash 后缀——`execute_sql` 之前任意层 `__` 命名空间都能覆盖。工具 description 绝不参与识别，避免误杀其他工具；命中名称后才从 description 解析连接 id 与方言；不信任 `annotations.readOnlyHint`。分类逻辑移植自 DBHub v2.9.0（MIT，许可见 `src/sql/vendor/DBHUB-LICENSE`）：SQLite、SQL Server、Oracle、ClickHouse、DuckDB 用关键词/扫描器规则；MySQL/MariaDB 运行 vendor 的 Omni Go WASM；PostgreSQL 运行 vendor 的 `libpg-query` 18.2.4 WASM。只有分类为 `read` 的语句放行。
+
+| 情形 | build / chill | plan | yolo |
+| -- | -- | -- | -- |
+| `read` | 放行 | 放行 | 放行 |
+| `dml` / `ddl` / `admin` | 弹窗确认（FR-11） | 不弹窗直接 deny（`Use /build`） | 放行 |
+| `unknown`（解析失败、引号模式歧义、不支持/未知方言、`sql` 缺失或非字符串、MySQL 超 100 KiB、分类器异常） | 弹窗确认（FR-11，fail closed） | 不弹窗直接 deny | 放行 |
+
+询问弹窗展示连接 id、方言、语句类别与人话原因，以及完整 SQL 原文。按 `s` 仅批准 `sql:<mode>:<toolName>:<sha256(原始 SQL 原文)>` —— 空白、注释、大小写、工具/连接或模式任一变化都会重新弹窗。分类器异常在 SQL 判定内部消化为 `unknown`，绝不冒泡到外层 FR-7 的 fail-open。函数名单是名称层面的护栏而非权限边界（扩展与自定义函数可绕过）；数据库最小权限账号仍是真正的安全边界。
+
 ## 威胁模型与残余风险（务必知悉）
 
 - build 信任域内放行 = 接受域内任意代码执行的完整能力包。脚本内容可以隐形跨越信任域（写 `~/.ssh`、联网）——权限系统看到的是命令表面而非代码行为。**本扩展是进程内规则层，不是沙箱**；真隔离请用容器/一次性环境
@@ -121,6 +134,7 @@ PS     Format-Volume、diskpart、Remove-Computer、Restart-Computer、Stop-Comp
 - **chill 是便利档不是安全档**：它和 build 一样允许域内任意代码执行（解释器、构建工具）与不可解析命令，区别只是不再弹窗。chill 的会话级批准按模式隔离（键 `dangerous:<mode>:...`），不会把 build 下的同一程序也放行
 - PowerShell 工具下 POSIX 形态 `rm -rf /`（含 `& "rm -rf /"`）归一为 `remove-item` + POSIX `/`，`/` 非盘符根故不经 remove-item 黑名单，chill 直接放行；bash 工具不受影响（`rm -rf /` 照常 ask）
 - 解释器 `-c`/`-e` 字面载荷用的是**宽** critical 谓词（与 build/plan 同一套），不按 chill 收窄黑名单判定：`python3 -c "os.system('rm -rf ./dist')"` 在 chill 仍弹窗，而同形态顶层 `rm -rf ./dist` 放行——解释器字面一律取保守（宁多弹一次不漏）
+- SQL 分类是方言感知的静态判定，无法得知目标库中的自定义函数或视图定义；其 deny/ask 应视为护栏而非数据库权限系统（请配合最小权限账号）。不支持/未知方言与分类器异常统一按 `unknown` 处理（ask/deny，绝不静默放行）
 - `cmd /c "…"` 的引号载荷不做解释器字面解包：`cmd /c "rm -rf /"` 在 chill 直接放行（build 靠 wrapper danger 走 FR-10 弹窗）；PowerShell 工具下 `bash -c "…"` 同样未被当作 wrapper，chill 与 build 均放行（bash 工具下 `bash -c` 仍带 wrapper 标记，不受影响）
 - `mkfs*` 由固定**前缀规则**匹配（任何 `mkfs.<fs>` 形态），无法通过改 `criticalBashCommands` 移除；反之你自行追加的 critical 条目只参与并集匹配，不受该固定规则覆盖
 - `chmod` 数字规则只匹配字面数字 token `777`/`0777`/`7777`（位置不限），不解析实际权限位（`chmod 40777`、`chmod a+rwx`、umask 等价写法均不算 critical）
@@ -171,26 +185,35 @@ PS     Format-Volume、diskpart、Remove-Computer、Restart-Computer、Stop-Comp
 
 ## 询问弹窗（Ask Dialog）
 
-`ask`（需确认）为 4 选项选择器 + 可选 emacs 输入。所有拒绝均为 `terminate:false` 让模型立即看到 `reason` 并继续，仅 `Esc` 硬终止为 `true`。
+`ask`（需确认）弹出 `ctx.ui.custom` 自定义弹窗。**默认焦点在 `n`（拒绝）**，按 Enter 不会误放行；`h`/`l`（或 `←`/`→`）在 `y → s → n → r → [e] → Esc` 上循环移动焦点，`Enter` 选中当前焦点项；直接按快捷键（`y`/`s`/`n`/`r`/`e`/`Esc`）也立即生效。所有拒绝均为 `terminate:false` 让模型立即看到 `reason` 并继续，仅 `Esc` 硬终止为 `true`。并发工具调用（如 code 模式并行调用）的确认弹窗串行排队；确认 UI 异常时直接拒绝。
 
 | 按键 | 动作 | terminate | 审计 |
 | --- | --- | --- | --- |
 | `y` | 允许本次 | — | `allow-after-ask` |
-| `s` | 允许本会话（记忆为 `<session>:<approvalKey>`） | — | `allow-after-ask` + `sessionApprovals` |
-| `n` | 拒绝（默认） | `false`（模型继续） | `deny` |
+| `s` | 允许本会话（记忆为 `<session>:<approvalKey>`；SQL 的键为 `sql:<mode>:<toolName>:<sha256(原始 SQL 原文)>`） | — | `allow-after-ask` + `sessionApprovals` |
+| `n` | 拒绝（无 UI 时的默认） | `false`（模型继续） | `deny` |
 | `r` | 拒绝并给出理由 → emacs 输入 | `false`（完全替换 `denyFeedback` 文本，模型继续） | `deny` + `customReason`（截断、脱敏） |
-| `Esc`（选择器上） | 硬终止 — 拒绝并停止 | `true`（强制） | `deny` + `terminatedByEsc`（`reason="[pi-permission] Denied by user — stopping."`） |
+| `Esc`（弹窗上） | 硬终止 — 拒绝并停止 | `true`（强制） | `deny` + `terminatedByEsc`（`reason="[pi-permission] Denied by user — stopping."`） |
+| `h` / `l`（或 `←` / `→`） | 在 `y s n r [e] Esc` 上循环移动焦点 | — | — |
+| `Enter` | 选中当前焦点动作（默认焦点为 `n`） | 随动作 | 随动作 |
+| `e`（SQL 弹窗） | 展开 / 收拢完整 SQL（不触发确认） | — | — |
+| `↑`/`↓`/`PgUp`/`PgDn`（SQL 展开后） | 在范围内滚动 SQL | — | — |
 
-**`r` 第二层**（`ctx.ui.input`，继承 `tui.input.*` 的 emacs 键位 `C-a/e/k/u/f/b`）：标题 `Deny reason — emacs keys, Enter submit, Esc to go back`，占位符 `e.g. use .env.example instead`。空输入（`trim()===""`）提示 `reason cannot be empty` 并停留；`Esc`（`input===undefined`）回到 4 选项选择器；`Enter` 非空返回 `{kind:"reason", customReason}`，文本完全替换为 `[pi-permission] User denied: <custom>`。无 UI（`rpc`/`print`）降级为 `notify` + 默认 `deny`。
+SQL 询问弹窗展示完整 SQL 原文：短 SQL 直接全显；长 SQL 默认折叠为 8 行（折行后）并显示 `… N more lines — press e to expand`；按 `e`（或聚焦 `e` 后按 Enter）展开/收拢，展开后可在终端高度内滚动（标题显示 `lines X-Y of N`），聚焦 `e` 按 Enter 只切换展开状态、不关闭弹窗。
+
+**`r` 第二层**（`ctx.ui.input`，继承 `tui.input.*` 的 emacs 键位 `C-a/e/k/u/f/b`）：标题 `Deny reason — emacs keys, Enter submit, Esc to go back`，占位符 `e.g. use .env.example instead`。空输入（`trim()===""`）提示 `reason cannot be empty` 并停留；`Esc`（`input===undefined`）回到弹窗；`Enter` 非空返回 `{kind:"reason", customReason}`，文本完全替换为 `[pi-permission] User denied: <custom>`。无 UI（`rpc`/`print`）降级为 `notify` + 默认 `deny`。
 
 ```
-ask → 选择 [y/s/n/r]
-  ├─ y/s → 允许（s 会话记忆）
-  ├─ n   → 拒绝（默认，terminate:false 模型继续）
-  ├─ r   → 输入（emacs）
-  │        ├─ 非空回车 → 拒绝并替换理由（terminate:false）
-  │        ├─ 空回车   → 停留（提示）
-  │        └─ Esc     → 回到选择器
+ask → 弹窗 [y/s/n/r]（长 SQL 另有 e），默认焦点 n
+  ├─ h/l（←/→）→ 移动焦点 · Enter → 选中当前焦点
+  ├─ 直接按 y/s/n/r/e/Esc → 立即生效
+  │        ├─ y/s → 允许（s 会话记忆；SQL 仅原文完全一致才复用）
+  │        ├─ n   → 拒绝（terminate:false 模型继续）
+  │        ├─ r   → 输入（emacs）
+  │        │        ├─ 非空回车 → 拒绝并替换理由（terminate:false）
+  │        │        ├─ 空回车   → 停留（提示）
+  │        │        └─ Esc     → 回到弹窗
+  │        └─ e（SQL）→ 展开/收拢，不关闭弹窗
   └─ Esc  → 拒绝并硬终止（强制 true）
 ```
 
